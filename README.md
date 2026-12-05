@@ -1,5 +1,7 @@
 # Pi Desktop for Mac · Apple Silicon
 
+> **Windows 移植分支**：Windows 开发者和智能体请先打开 [图文移植手册](docs/windows/README.md)。起点是 `windows/` 里的 WPF 源码，而不是下方的 Mac 安装包。本分支不是 Windows 正式发行版。
+
 中文 macOS 工作台，固定 Pi 后端 **1.8.0**。每个 Release 的 `Pi Desktop.app` 都自带 Node、Pi、桌面 RPC 桥接、rg 和 fd。另一台 Mac 不用先安装 Homebrew、Node 或 `pi`，也不会替换系统里的 CLI。
 
 ## 下载安装

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="563" viewBox="0 0 1160 563" role="img"><title>Windows 版：重写窗口，复用协议和后端</title>
+<rect width="1160" height="563" fill="#f8faf9"/>
+<text x="42" y="42" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="15" font-weight="650">PORTING NOTES  /  01</text>
+<text x="42" y="91" fill="#142e45" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="36" font-weight="650">Windows 版：重写窗口，复用协议和后端</text>
+<text x="42" y="127" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="400">目标架构 · 原生 Windows x64。图中“待做”不代表预览版已经支持。</text>
+<rect x="40" y="174" width="300" height="225" rx="12" fill="#e8f2fb" stroke="#dae5ec" stroke-width="2"/>
+<text x="58" y="207" fill="#245888" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">01   本机界面</text>
+<text x="58" y="249" fill="#245888" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="26" font-weight="650">WPF / .NET 8</text>
+<text x="58" y="292" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">Program.cs → 请求与事件</text>
+<text x="58" y="326" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">Transcript → 流式文本、公式</text>
+<text x="58" y="360" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">待做：交互弹窗、单写保护</text>
+<rect x="418" y="174" width="307" height="225" rx="12" fill="#e2f3ed" stroke="#dae5ec" stroke-width="2"/>
+<text x="436" y="207" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">02   稳定边界</text>
+<text x="436" y="249" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="26" font-weight="650">Pi 1.8.0 / RPC</text>
+<text x="436" y="292" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">node.exe + dist/bundle/cli.js</text>
+<text x="436" y="326" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">-e 显式装载四个 TS 桥接</text>
+<text x="436" y="360" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">项目目录作为进程 cwd</text>
+<rect x="806" y="174" width="310" height="225" rx="12" fill="#fbefdf" stroke="#dae5ec" stroke-width="2"/>
+<text x="824" y="207" fill="#96501a" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">03   平台资源</text>
+<text x="824" y="249" fill="#96501a" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="26" font-weight="650">Windows 用户环境</text>
+<text x="824" y="292" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">自有模型配置与授权</text>
+<text x="824" y="326" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">PowerShell 或 Git Bash</text>
+<text x="824" y="360" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">本地目录、剪贴板、DPI</text>
+<path d="M345 277 L408 277" fill="none" stroke="#245888" stroke-width="2" stroke-dasharray=""/>
+<path d="M408 277 l-10 -5 v10 z" fill="#245888"/>
+<path d="M408 300 L345 300" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M345 300 l10 -5 v10 z" fill="#116c63"/>
+<path d="M732 286 L799 286" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M799 286 l-10 -5 v10 z" fill="#116c63"/>
+<rect x="40" y="429" width="1076" height="95" rx="12" fill="#fff" stroke="#dae5ec" stroke-width="2"/>
+<text x="58" y="466" fill="#142e45" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="650">磁盘边界</text>
+<text x="173" y="466" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="400">安装目录只放程序；%LOCALAPPDATA% 放桌面索引与会话；Pi 用户目录放模型配置。</text>
+<text x="58" y="501" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="650">不要搬运 Mac 的 .app、node_modules、登录状态，也不要复制作者机器上的全局扩展。</text>
+</svg>

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="595" viewBox="0 0 1160 595" role="img"><title>一次对话：收到 ACK 不等于生成结束</title>
+<rect width="1160" height="595" fill="#f8faf9"/>
+<text x="42" y="42" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="15" font-weight="650">PORTING NOTES  /  02</text>
+<text x="42" y="91" fill="#142e45" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="36" font-weight="650">一次对话：收到 ACK 不等于生成结束</text>
+<text x="42" y="127" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="19" font-weight="400">读图方向：从上到下。示例只画关键事件；实际回复和异步事件可以交错。</text>
+<rect x="95" y="157" width="188" height="48" rx="12" fill="#edf3f7" stroke="#dae5ec" stroke-width="2"/>
+<text x="125" y="189" fill="#245888" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="650">WPF 进程</text>
+<path d="M185 205 L185 526" fill="none" stroke="#dae5ec" stroke-width="2" stroke-dasharray="5 5"/>
+<rect x="702" y="157" width="188" height="48" rx="12" fill="#edf3f7" stroke="#dae5ec" stroke-width="2"/>
+<text x="732" y="189" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="650">Pi 子进程</text>
+<path d="M792 205 L792 526" fill="none" stroke="#dae5ec" stroke-width="2" stroke-dasharray="5 5"/>
+<path d="M185 244 L792 244" fill="none" stroke="#245888" stroke-width="2" stroke-dasharray=""/>
+<path d="M792 244 l-10 -5 v10 z" fill="#245888"/>
+<text x="315" y="237" fill="#245888" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">prompt  /  id=p1</text>
+<text x="905" y="249" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">用户提交</text>
+<path d="M792 295 L185 295" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M185 295 l10 -5 v10 z" fill="#116c63"/>
+<text x="315" y="288" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">response  /  started</text>
+<text x="905" y="300" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">只表示受理</text>
+<path d="M792 346 L185 346" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M185 346 l10 -5 v10 z" fill="#116c63"/>
+<text x="315" y="339" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">message_update  /  text_delta</text>
+<text x="905" y="351" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">增量合并绘制</text>
+<path d="M792 397 L185 397" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M185 397 l10 -5 v10 z" fill="#116c63"/>
+<text x="315" y="390" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">message_end  /  assistant</text>
+<text x="905" y="402" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">用完整消息定稿</text>
+<path d="M792 448 L185 448" fill="none" stroke="#116c63" stroke-width="2" stroke-dasharray=""/>
+<path d="M185 448 l10 -5 v10 z" fill="#116c63"/>
+<text x="315" y="441" fill="#116c63" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">agent_settled</text>
+<text x="905" y="453" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">恢复空闲控件</text>
+<path d="M185 499 L792 499" fill="none" stroke="#245888" stroke-width="2" stroke-dasharray=""/>
+<path d="M792 499 l-10 -5 v10 z" fill="#245888"/>
+<text x="315" y="492" fill="#245888" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="17" font-weight="650">关闭 stdin → EOF</text>
+<text x="905" y="504" fill="#435b70" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="400">退出时等子进程</text>
+<text x="42" y="562" fill="#142e45" font-family="PingFang SC, Microsoft YaHei, sans-serif" font-size="18" font-weight="650">例外：本地 / 命令若返回 handled，不等待 agent_settled；交互弹窗用原请求 ID 回答。</text>
+</svg>
