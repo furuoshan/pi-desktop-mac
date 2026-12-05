@@ -1,0 +1,21 @@
+# Build products and local developer state
+.build/
+.swiftpm/
+DerivedData/
+Windows/bin/
+Windows/obj/
+node_modules/
+__pycache__/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+
+# Credentials, private chat data and local overrides must stay out of source control
+.env
+.env.*
+*.pem
+*.key
+*.p12
+auth.json
+sessions/
+*.jsonl

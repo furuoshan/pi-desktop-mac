@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export PATH="$bin:$PATH"
+exec "$bin/node" "$bin/../install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" "$@"
