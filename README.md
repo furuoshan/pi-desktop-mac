@@ -1,5 +1,7 @@
 # Pi Desktop for Mac · Apple Silicon
 
+![Pi Desktop 使用截图：左侧会话列表、中间对话记录和底部消息输入框](docs/images/pi-desktop-workspace.jpg)
+
 中文 macOS 工作台，固定 Pi 后端 **1.8.0**。每个 Release 的 `Pi Desktop.app` 都自带 Node、Pi、桌面 RPC 桥接、rg 和 fd。另一台 Mac 不用先安装 Homebrew、Node 或 `pi`，也不会替换系统里的 CLI。
 
 ## 下载安装
