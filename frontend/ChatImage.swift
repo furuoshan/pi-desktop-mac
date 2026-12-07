@@ -35,8 +35,86 @@ extension Channel {
         if let data=pb.data(forType:.png){attachImage(data);return true};if let tiff=pb.data(forType:.tiff),let rep=NSBitmapImageRep(data:tiff),let png=rep.representation(using:.png,properties:[:]){attachImage(png);return true};return false
     }
 }
-struct InlineChatImage:View {
-    let image:ChatImage
-    @ViewState private var enlarged=false
-    var body:some View { Button{enlarged=true} label:{Image(nsImage:image.thumbnail).resizable().scaledToFit().frame(maxWidth:420,maxHeight:280,alignment:.leading).clipShape(RoundedRectangle(cornerRadius:8))}.buttonStyle(.plain).help("查看图片").sheet(isPresented:$enlarged){VStack{if let full=NSImage(data:image.data){Image(nsImage:full).resizable().scaledToFit()};Button("关闭"){enlarged=false}.keyboardShortcut(.cancelAction)}.padding().frame(width:680,height:490).background(Tone.depth)}}
+struct InlineChatImage: View {
+    let image: ChatImage
+    @ViewState private var enlarged = false
+
+    var body: some View {
+        Button { enlarged = true } label: {
+            Image(nsImage: image.thumbnail)
+                .resizable().scaledToFit()
+                .frame(maxWidth: 420, maxHeight: 280, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help("查看图片")
+        .sheet(isPresented: $enlarged) {
+            VStack(spacing: 12) {
+                ZoomableChatImage(image: image).id(image.id)
+                Button("关闭") { enlarged = false }
+                    .keyboardShortcut(.cancelAction)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding().frame(width: 680, height: 490).background(Tone.depth)
+        }
+    }
+}
+
+private struct ZoomableChatImage: NSViewRepresentable {
+    let image: ChatImage
+
+    func makeNSView(context: Context) -> ImageZoomScrollView {
+        ImageZoomScrollView(image: NSImage(data: image.data) ?? image.thumbnail)
+    }
+
+    func updateNSView(_ view: ImageZoomScrollView, context: Context) {}
+}
+
+final class ImageZoomScrollView: NSScrollView {
+    private let imageView: NSImageView
+    private let imageSize: NSSize
+    private var fittedViewport = NSSize.zero
+
+    init(image: NSImage) {
+        imageView = NSImageView(image: image)
+        imageSize = image.size
+        super.init(frame: .zero)
+        contentView = CenteredImageClipView()
+        automaticallyAdjustsContentInsets = false
+        drawsBackground = false
+        scrollerStyle = .overlay
+        hasHorizontalScroller = true
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        allowsMagnification = true
+        minMagnification = 1
+        maxMagnification = 5
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        documentView = imageView
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func layout() {
+        super.layout()
+        let viewport = contentView.frame.size
+        guard viewport != fittedViewport, viewport.width > 0, viewport.height > 0,
+              imageSize.width > 0, imageSize.height > 0 else { return }
+        // The fit size is the document's 1× scale. Pinching is handled by AppKit.
+        fittedViewport = viewport
+        let fit = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+        imageView.setFrameSize(NSSize(width: imageSize.width * fit, height: imageSize.height * fit))
+        contentView.scroll(to: contentView.constrainBoundsRect(contentView.bounds).origin)
+        reflectScrolledClipView(contentView)
+    }
+}
+
+private final class CenteredImageClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var bounds = super.constrainBoundsRect(proposedBounds)
+        guard let document = documentView?.frame else { return bounds }
+        if document.width < bounds.width { bounds.origin.x = document.midX - bounds.width / 2 }
+        if document.height < bounds.height { bounds.origin.y = document.midY - bounds.height / 2 }
+        return bounds
+    }
 }

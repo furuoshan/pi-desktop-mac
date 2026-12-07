@@ -1,14 +1,17 @@
 // Pi 1.8 exposes clear_queue but no single-item removal. Desktop RPC only;
 // never clear and replay a lane (that loses images and can race delivery).
 import { AgentSession, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
 type Lane = 'steering' | 'followUp';
 type Message = { role: string; content: { type: string; text?: string }[] };
 type QueueFn = (this: Session, text: string, images?: unknown[]) => Promise<void>;
+type InputFn = (this: Session, text: string, ...args: unknown[]) => Promise<unknown>;
 type Session = {
   sessionManager: object;
   agent: { steeringQueue: { messages: Message[] }; followUpQueue: { messages: Message[] } };
+  prompt: InputFn; _queueUserInput: InputFn;
   _queueSteer: QueueFn; _queueFollowUp: QueueFn; _emitQueueUpdate(): void;
   getSteeringMessages(): string[]; getFollowUpMessages(): string[];
   subscribe(fn: (event: { type: string }) => void): () => void;
@@ -27,7 +30,20 @@ export default function (pi: ExtensionAPI) {
     if (typeof proto._queueSteer !== 'function' || typeof proto._queueFollowUp !== 'function') return;
     const manager = ctx.sessionManager;
     let active = true, session: Session | undefined, unsubscribe: (() => void) | undefined;
-    let rows: { id: string; lane: Lane; message: Message; text: string }[] = [];
+    let rows: { id: string; lane: Lane; message: Message; text: string; input: string }[] = [];
+    const submittedInput = new AsyncLocalStorage<string>();
+    // Save the editable input before hooks or templates expand it. Scope it to the
+    // async submission so two pending RPC requests cannot borrow each other's text.
+    const restoreInputs = (['prompt', '_queueUserInput'] as const).flatMap(key => {
+      const original = proto[key];
+      if (typeof original !== 'function') return [];
+      const wrapped: InputFn = function(text, ...args) {
+        const run = () => original.call(this, text, ...args);
+        return this.sessionManager === manager ? submittedInput.run(text, run) : run();
+      };
+      proto[key] = wrapped;
+      return [() => { if (proto[key] === wrapped) proto[key] = original; }];
+    });
     let previous: string | undefined;
     function publish() {
       if (!active || !session) return;
@@ -48,7 +64,7 @@ export default function (pi: ExtensionAPI) {
           session = this;
           unsubscribe = this.subscribe(e => { if (e.type === 'queue_update' || e.type === 'agent_settled') queueMicrotask(publish); });
         }
-        rows.push({id:randomUUID(), lane, message, text}); publish();
+        rows.push({id:randomUUID(), lane, message, text, input:submittedInput.getStore() ?? text}); publish();
         return result;
       };
       proto[key] = wrapped;
@@ -68,9 +84,12 @@ export default function (pi: ExtensionAPI) {
         queue.splice(index, 1);
         if (slot >= 0) labels.splice(slot, 1);
         session._emitQueueUpdate();
+        publish();
+        ctx.ui.setStatus('pi-desktop:cancelled-guide', JSON.stringify({ id, text: row.input }));
+      } else {
+        publish();
       }
-      publish();
     };
-    stop = () => { active = false; unsubscribe?.(); restore.forEach(fn => fn()); rows = []; };
+    stop = () => { active = false; unsubscribe?.(); [...restoreInputs, ...restore].forEach(fn => fn()); rows = []; };
   });
 }

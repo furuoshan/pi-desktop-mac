@@ -2,4 +2,18 @@
 set -eu
 bin=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export PATH="$bin:$PATH"
+# Desktop features ship with the app, without writing to the user's config.
+# Prefer an existing copy in the conventional global extension/skill directory.
+if [ "${PI_DESKTOP_RPC:-}" = 1 ]; then
+    agent=${PI_CODING_AGENT_DIR:-"$HOME/.pi/agent"}
+    resources="$bin/../.."
+    for extension in session-writer-lock.ts token-speed.ts del.ts compaction.ts fast/index.ts; do
+        if [ ! -f "$agent/extensions/$extension" ]; then
+            set -- "$@" -e "$resources/DesktopExtensions/$extension"
+        fi
+    done
+    if [ ! -f "$agent/skills/model-output/SKILL.md" ]; then
+        set -- "$@" --skill "$resources/DesktopSkills/model-output/SKILL.md"
+    fi
+fi
 exec "$bin/node" "$bin/../install/releases/1.8.0/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" "$@"

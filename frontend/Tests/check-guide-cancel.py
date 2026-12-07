@@ -29,13 +29,14 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         'baseUrl':f'http://127.0.0.1:{server.server_port}/v1','api':'openai-completions','apiKey':'local','models':[{'id':'local'}]}}}))
     env = dict(os.environ, PI_CODING_AGENT_DIR=tmp, PI_DESKTOP_RPC='1')
     p = subprocess.Popen([Path.home()/'.pi/agent/bin/pi','--mode','rpc','--model','fixture/local','-e',root/'queue-control.ts','--no-session'], cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    output = queue.Queue(); snapshot = []; ids = []; seq = 0
+    output = queue.Queue(); snapshot = []; ids = []; seq = 0; cancelled = []
     threading.Thread(target=lambda: [output.put(json.loads(line)) for line in p.stdout], daemon=True).start()
     def until(test):
         global snapshot
         while True:
             e = output.get(timeout=10)
             if e.get('statusKey') == 'pi-desktop:queued-guides': snapshot = json.loads(e['statusText'])
+            if e.get('statusKey') == 'pi-desktop:cancelled-guide': cancelled.append(json.loads(e['statusText']))
             if test(e): return e
     def rpc(kind, **args):
         global seq
@@ -52,6 +53,7 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
             ids.append(snapshot[-1]['id'])
         cancel(ids[2]);cancel(ids[2]);assert [r['id'] for r in snapshot] == ids[:2]  # stale Esc cannot remove the next one
         cancel(ids[1]);assert [r['id'] for r in snapshot] == ids[:1]
+        assert cancelled == [{'id':ids[2], 'text':'remove-two'}, {'id':ids[1], 'text':'remove-one'}], cancelled
         release.set();until(lambda e:e['type']=='agent_settled')
         roles = [(m['role'], m.get('stopReason')) for m in rpc('get_messages')['messages']]
         assert [reason for role,reason in roles if role=='assistant'] == ['stop','stop'], roles

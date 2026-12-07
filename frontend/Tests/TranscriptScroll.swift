@@ -16,6 +16,74 @@ func checkStreaming(){
     delta("！");c.handle(["type":"message_end","message":["role":"assistant","content":text+"！"]]);RunLoop.current.run(until:Date().addingTimeInterval(0.08));precondition(c.messages.last?.text==text+"！");sub.cancel()
 }
 checkStreaming()
+
+func checkToolImagePreviews() {
+    let c = Channel(Chat(folder: NSTemporaryDirectory(), awaitingFirstSend: true))
+    let fixture = NSImage(size: NSSize(width: 320, height: 200), flipped: false) { rect in
+        NSColor.systemBlue.setFill()
+        rect.fill()
+        return true
+    }
+    let png = NSBitmapImageRep(data: fixture.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    let log = String(repeating: "生成工具日志，不应自动展开。\n", count: 70)
+    let textBlock: Obj = ["type": "text", "text": log]
+    let imageBlock: Obj = ["type": "image", "mimeType": "image/png", "data": png.base64EncodedString()]
+    func receive(_ content: [Obj]) -> Msg {
+        c.handle(["type": "message_end", "message": ["role": "toolResult", "toolName": "codemode", "content": content]])
+        return c.messages.last!
+    }
+    func height(_ row: Msg) -> CGFloat {
+        NSHostingView(rootView: MessageRow(m: row).frame(width: 500)).fittingSize.height
+    }
+    let logOnly = receive([textBlock])
+    let withImage = receive([textBlock, imageBlock])
+    let imageOnly = receive([imageBlock])
+    precondition(withImage.images.count == 1 && withImage.text == log)
+    precondition(height(logOnly) < 50, "text-only tool output must stay collapsed")
+    let imageHeight = height(withImage)
+    precondition(imageHeight > height(logOnly) + 100 && imageHeight < 340,
+                 "tool image must show without opening the log; row height: \(imageHeight)")
+    precondition(height(imageOnly) > 100, "image-only tool output must show without interaction")
+    print("tool images: inline previews with logs still collapsed")
+}
+checkToolImagePreviews()
+
+func checkImageZoom() {
+    let viewport = NSSize(width: 600, height: 360)
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: viewport),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
+    for size in [NSSize(width: 1200, height: 450), NSSize(width: 450, height: 1200)] {
+        let image = NSImage(size: size, flipped: false) { _ in true }
+        let viewer = ImageZoomScrollView(image: image)
+        window.contentView = viewer
+        viewer.layoutSubtreeIfNeeded()
+        let clip = viewer.contentView, document = viewer.documentView!.frame
+        precondition(viewer.allowsMagnification && near(viewer.magnification, 1))
+        precondition(document.width <= viewport.width && document.height <= viewport.height)
+        precondition(near(document.width, viewport.width) || near(document.height, viewport.height))
+        precondition(near(clip.bounds.midX, document.midX) && near(clip.bounds.midY, document.midY))
+
+        let anchor = NSPoint(x: document.midX * 0.9, y: document.midY * 1.1)
+        let before = viewer.convert(anchor, from: clip)
+        viewer.setMagnification(5, centeredAt: anchor)
+        let after = viewer.convert(anchor, from: clip)
+        precondition(near(viewer.magnification, 5) && near(before.x, after.x) && near(before.y, after.y),
+                     "magnifying should keep the image point under the pointer")
+        let previous = clip.bounds.origin
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: .zero, size: clip.bounds.size)).origin)
+        precondition(previous.x > clip.bounds.minX && previous.y > clip.bounds.minY,
+                     "both axes should pan when magnified")
+        viewer.setMagnification(0.1, centeredAt: anchor)
+        precondition(viewer.magnification == viewer.minMagnification && viewer.minMagnification == 1)
+        precondition(near(clip.bounds.midX, document.midX) && near(clip.bounds.midY, document.midY))
+    }
+    print("image viewer: native magnification enabled; fit, zoom anchor, pan, and zoom out passed")
+}
+checkImageZoom()
+
 let n=Int(CommandLine.arguments.dropFirst().first ?? "90") ?? 90
 chat.messages=(0..<n).map{i in switch i%4{case 0:return Msg(role:"你",text:"示例问题 \(i)");case 1:return Msg(role:"工具",text:String(repeating:"测试一行工具输出\n",count:64));case 2:return Msg(role:"Pi",text:"第\(i)行。"+String(repeating:"这是一段用于测试历史记录滚动的文字。 **加粗文字** and some text.\n",count:2+i%5));default:return Msg(role:"Pi",text:"\(i) "+String(repeating:"简短回复，确认文字排版。",count:i%6+1))}}
 let host=NSHostingView(rootView:Conversation(c:chat).background(Aurora()).overlay(FrostGrain().allowsHitTesting(false)).preferredColorScheme(.dark));w.contentView=host;w.orderFront(nil)
@@ -63,11 +131,11 @@ func stamp()->Double{ProcessInfo.processInfo.systemUptime}
     print("sidebar: wheel input, draggable scrollbar hit target, last row and autohide passed")
 }
 
-@MainActor func checkLongHistoryOpen() async {
+@MainActor func checkLongHistoryOpen(count:Int,pages:Int) async {
     let window=NSWindow(contentRect:NSMakeRect(40,50,890,700),styleMask:[.titled],backing:.buffered,defer:false)
     window.isReleasedWhenClosed=false
     let mock=Channel(Chat(folder:NSTemporaryDirectory(),awaitingFirstSend:true))
-    let saved=(1...1600).map { Msg(role:"Pi",text:"历史 \($0) **样例**") }
+    let saved=(1...count).map { Msg(role:"Pi",text:"历史 \($0) **样例**") }
     let view=NSHostingView(rootView:Conversation(c:mock).preferredColorScheme(.dark))
     window.contentView=view;window.makeKeyAndOrderFront(nil)
     defer {window.close()}
@@ -87,28 +155,52 @@ func stamp()->Double{ProcessInfo.processInfo.systemUptime}
     let clip=scroll.contentView, oldHeight=doc.bounds.height
     require(oldHeight > clip.bounds.height && oldHeight < 3_000, "expected only one page, got \(oldHeight) points")
     require(abs(doc.bounds.maxY-clip.documentVisibleRect.maxY)<3 && scroll.alphaValue>0.99, "first page must be visible at bottom")
-    clip.scroll(to:NSPoint(x:0,y:doc.bounds.minY));scroll.reflectScrolledClipView(clip)
+    func scrollTo(_ y:CGFloat){clip.scroll(to:NSPoint(x:0,y:y));scroll.reflectScrolledClipView(clip)}
+    scrollTo(doc.bounds.minY+60)
     await settle()
-    let button=doc.convert(NSPoint(x:doc.bounds.midX,y:doc.bounds.minY+40),to:nil)
-    for (type,number) in [(NSEvent.EventType.leftMouseDown,1),(.leftMouseUp,2)] {
-        let e=NSEvent.mouseEvent(with:type,location:button,modifierFlags:[],timestamp:stamp(),windowNumber:window.windowNumber,context:nil,eventNumber:number,clickCount:1,pressure:type == .leftMouseDown ? 1:0)!
-        window.sendEvent(e)
-    }
-    await settle()
-    await settle()
-    let added=doc.bounds.height-oldHeight
-    // This fixture uses equal-height rows; the only extra item in the initial
-    // layout is the button (28 points plus one 22-point spacing).
+    require(abs(doc.bounds.height-oldHeight)<3, "scrolling near the top must not load a page yet")
+    // All fixture rows have equal height. Check batch size and the exact reading offset.
     let padding:CGFloat=26+6
-    let rowAndSpacing=(oldHeight-padding-28)/32
-    let expected=padding+rowAndSpacing*CGFloat(saved.count)-22
-    require(abs(doc.bounds.height-expected)<4, "one click should load every row and remove the button, expected height \(expected), got \(doc.bounds.height)")
-    require(abs(clip.documentVisibleRect.minY-added)<120, "loading older rows should keep the previous first row nearby, offset \(clip.documentVisibleRect.minY)")
-    clip.scroll(to:NSPoint(x:0,y:doc.bounds.minY));scroll.reflectScrolledClipView(clip)
-    await settle()
-    require(abs(clip.documentVisibleRect.minY-doc.bounds.minY)<3, "could not scroll to the oldest row")
+    let rowAndSpacing=(oldHeight-padding+22)/32
+    for page in 1...pages {
+        let before=doc.bounds.height
+        if page==1 {
+            let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:300,wheel2:0,wheel3:0)!
+            scroll.scrollWheel(with:NSEvent(cgEvent:wheel)!)
+        } else {
+            scrollTo(doc.bounds.minY)
+        }
+        for _ in 0..<12 { await settle(); if doc.bounds.height>before+3 {break} }
+        await settle()
+        let expected=padding+rowAndSpacing*CGFloat(min(count,32*(page+1)))-22
+        require(abs(doc.bounds.height-expected)<4, "top should automatically reveal exactly one page (\(page)); expected height \(expected), got \(doc.bounds.height)")
+        let added=doc.bounds.height-before
+        require(abs(clip.documentVisibleRect.minY-added)<4, "prepend moved the old first row: expected \(added), offset \(clip.documentVisibleRect.minY)")
+    }
+    if 32*(pages+1)>=count {
+        let fullHeight=doc.bounds.height
+        scrollTo(doc.bounds.minY);await settle()
+        require(abs(clip.documentVisibleRect.minY-doc.bounds.minY)<3 && doc.bounds.height==fullHeight, "oldest row not reachable after final page")
+    }
     require(mock.messages.count==saved.count, "expanding must not truncate history")
-    print("long history: latest 32 mounted first; one click revealed all \(saved.count) rows and kept the scroll anchor")
+    print("long history \(count) rows: latest 32 mounted first; top triggered \(pages) pages with the reading position preserved")
+}
+
+@MainActor func checkHistoryFillsTallViewport() async {
+    let frame=NSRect(x:30,y:40,width:890,height:2280)
+    let window=NSWindow(contentRect:frame,styleMask:[.titled],backing:.buffered,defer:false)
+    window.isReleasedWhenClosed=false
+    let mock=Channel(Chat(folder:NSTemporaryDirectory(),awaitingFirstSend:true))
+    mock.messages=(1...200).map { Msg(role:"Pi",text:"第 \($0) 条 **记录**") }
+    let view=NSHostingView(rootView:Conversation(c:mock))
+    window.contentView=view;window.setContentSize(frame.size);window.orderFront(nil)
+    defer {window.close()}
+    try? await Task.sleep(for:.milliseconds(400));view.layoutSubtreeIfNeeded()
+    guard let scroll=scrolls(view).max(by:{($0.documentView?.bounds.height ?? 0)<($1.documentView?.bounds.height ?? 0)}),let doc=scroll.documentView else{fatalError("No tall transcript")}
+    let clip=scroll.contentView
+    precondition(clip.bounds.height>1930 && doc.bounds.height==3850,"viewport should fill only until it overflows: \(clip.bounds.height), \(doc.bounds.height)")
+    precondition(abs(clip.documentVisibleRect.maxY-doc.bounds.maxY)<3,"filling the viewport moved away from the latest message")
+    print("long history: tall viewport fills only until it can scroll, while showing the latest message")
 }
 
 @MainActor func checkComposerResize() async {
@@ -183,7 +275,9 @@ func stamp()->Double{ProcessInfo.processInfo.systemUptime}
 var timer:Timer?,intervals=[Double](),costs=[Double](),prev=0.0,frame=0
 Task { @MainActor in
  await checkSidebarScrolling()
- await checkLongHistoryOpen()
+ await checkLongHistoryOpen(count:1600,pages:2)
+ await checkLongHistoryOpen(count:72,pages:2)
+ await checkHistoryFillsTallViewport()
  await checkComposerResize()
  try? await Task.sleep(for:.seconds(1));guard let s=scrolls(host).max(by:{($0.documentView?.bounds.height ?? 0)<($1.documentView?.bounds.height ?? 0)}),let doc=s.documentView,doc.bounds.height>1000 else{print("no transcript");exit(2)};let clip=s.contentView;print("doc \(doc.bounds.size)");await checkVisibleDuringStreaming(s,doc);clip.scroll(to:NSPoint(x:0,y:0));s.reflectScrolledClipView(clip);NotificationCenter.default.post(name:NSScrollView.willStartLiveScrollNotification,object:s)
  timer=Timer.scheduledTimer(withTimeInterval:1/120,repeats:true){t in let now=stamp();if frame>0{intervals.append((now-prev)*1000)};prev=now;let step=frame%240,dist=CGFloat(step<=120 ? step:240-step)*48;clip.scroll(to:NSPoint(x:0,y:min(dist,doc.bounds.height-clip.bounds.height)));s.reflectScrolledClipView(clip);host.layoutSubtreeIfNeeded();w.displayIfNeeded();CATransaction.flush();costs.append((stamp()-now)*1000);frame+=1;if frame==480{t.invalidate();func stats(_ a:[Double])->String{let x=a.sorted();return String(format:"mean %.2f p95 %.2f p99 %.2f",x.reduce(0,+)/Double(x.count),x[Int(Double(x.count)*0.95)],x[Int(Double(x.count)*0.99)])};print("rows \(n) step(ms) \(stats(costs)), callback(ms) \(stats(intervals)), >16.7ms \(intervals.filter{$0>16.7}.count)/\(intervals.count)");exit(0)}}

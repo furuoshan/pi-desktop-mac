@@ -115,6 +115,33 @@ struct GenerationSnowflake: View {
     }
 }
 
+/// The same snowflake pulses for generation and stays steady for unread replies.
+struct SidebarSnowflake: View {
+    let pulsing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var icon: some View {
+        Image(systemName: "snowflake")
+            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Tone.ice)
+            .shadow(color: Tone.ice.opacity(0.7), radius: 3)
+            .fixedSize()
+    }
+
+    var body: some View {
+        Group {
+            if pulsing && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 24)) { timeline in
+                    let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
+                    icon.opacity(0.30 + 0.70 * (1 + cos(2 * .pi * phase)) / 2)
+                }
+            } else {
+                icon
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Irregular white snow ridge sitting on the top edge of the composer.
 struct SnowCap: View {
     var body: some View {

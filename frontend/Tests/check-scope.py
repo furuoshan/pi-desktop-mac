@@ -11,7 +11,34 @@ with tempfile.TemporaryDirectory() as tmp:
    if m.get('statusKey')=='pi-desktop:scope-editor':events['reply']=json.loads(m['statusText'])
    if m.get('id')=='test':assert m['success'],m;return m.get('data')
  def act(op,**kw):
-  events.clear();r=rpc('prompt',message='/pi-desktop-scope '+base64.b64encode(json.dumps(dict(op=op,**kw)).encode()).decode());assert r['disposition']=='handled',r;result=events['reply'];assert result['ok'],result;return result
+  events.clear()
+  request = os.urandom(8).hex()
+  payload = base64.b64encode(json.dumps(dict(op=op, request=request, **kw)).encode()).decode()
+  r = rpc('prompt', message='/pi-desktop-scope ' + payload)
+  assert r['disposition'] == 'handled', r
+  result = events['reply']
+  assert result['ok'] and result['request'] == request, result
+  return result
  try:
-  assert act('get')['enabled']==ids[:2];assert act('toggle',id=ids[1])['enabled']==ids[:1];assert act('toggle',id=ids[2])['enabled']==[ids[0],ids[2]];assert rpc('get_state')['model']['id']=='a';assert rpc('cycle_model')['model']['id']=='c';assert json.loads(settings.read_text())['enabledModels']==ids[:2];assert act('up',id=ids[2])['enabled']==[ids[2],ids[0]];assert act('save')['saved'];assert json.loads(settings.read_text())['enabledModels']==[ids[2],ids[0]];assert not act('clear')['scope'];assert act('all',targets=[ids[1]])['enabled']==[ids[1]];assert act('provider',id=ids[0])['scope']==[];print('PASS scope: open/toggle/cycle/reorder/save/clear/filter/provider')
+  opened = act('get')
+  assert opened['enabled'] == ids[:2] and not opened['dirty']
+  toggled = act('toggle', id=ids[1])
+  assert toggled['enabled'] == ids[:1] and toggled['dirty']
+  assert act('toggle', id=ids[2])['enabled'] == [ids[0], ids[2]]
+  assert rpc('get_state')['model']['id'] == 'a'
+  assert rpc('cycle_model')['model']['id'] == 'c'
+  assert json.loads(settings.read_text())['enabledModels'] == ids[:2]
+  assert act('up', id=ids[2])['enabled'] == [ids[2], ids[0]]
+  saved = act('save')
+  assert saved['saved'] and not saved['dirty']
+  assert json.loads(settings.read_text())['enabledModels'] == [ids[2], ids[0]]
+  assert act('clear', targets=[ids[0]])['enabled'] == [ids[2]]
+  cleared = act('clear')
+  assert cleared['scope'] == cleared['enabled'] == []
+  assert act('all', targets=[ids[1]])['enabled'] == [ids[1]]
+  assert act('provider', id=ids[0])['scope'] == []
+  assert json.loads(settings.read_text())['enabledModels'] == [ids[2], ids[0]]
+  assert act('save')['saved']
+  assert 'enabledModels' not in json.loads(settings.read_text())
+  print('PASS scope: open/toggle/cycle/reorder/saved state/clear/filter/provider/reset')
  finally:p.terminate();p.wait()

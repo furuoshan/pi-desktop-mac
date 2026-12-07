@@ -98,11 +98,11 @@ struct MessageRow: View, Equatable {
     }
     var body: some View {
         if isUser {
-            detail
+            detail()
                 .padding(.leading, 36)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-        } else if m.role == "Pi" {
-            detail.frame(maxWidth: .infinity, alignment: .leading)
+        } else if m.role == "Pi" || (isTool && m.text.isEmpty && !m.images.isEmpty) {
+            detail().frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment:.leading,spacing:6){
                 Button{expanded.toggle()} label:{HStack(spacing:7){
@@ -111,11 +111,16 @@ struct MessageRow: View, Equatable {
                     if !expanded{Text(verbatim:preview).font(Type.ui(12)).lineLimit(1).truncationMode(.tail)}
                     Spacer(minLength:0)
                 }.foregroundStyle(Tone.dim).padding(.vertical,5).contentShape(Rectangle())}.buttonStyle(.plain).help(expanded ? "收起":"展开")
-                if expanded{detail}
+                // Tool logs are optional; image outputs belong in the transcript.
+                if isTool { imagePreviews }
+                if expanded { detail(includesImages: !isTool) }
             }
         }
     }
-    private var detail: some View {
+    private var imagePreviews: some View {
+        ForEach(m.images) { image in InlineChatImage(image: image) }
+    }
+    private func detail(includesImages: Bool = true) -> some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
             if !isStatus && !isResult {
                 HStack(spacing: 7) {
@@ -126,7 +131,7 @@ struct MessageRow: View, Equatable {
                     Text(m.role).font(Type.mono(9.5, 500)).tracked(1.5).foregroundStyle(isUser ? Tone.faint : Tone.dim)
                 }
             }
-            ForEach(m.images){image in InlineChatImage(image:image)}
+            if includesImages { imagePreviews }
             ForEach(Array(m.attachmentPaths.enumerated()), id: \.offset) { _, path in
                 AttachmentPathLabel(path: path)
             }
@@ -204,18 +209,22 @@ private final class TranscriptPosition:ObservableObject {
 private struct TranscriptAnchor:NSViewRepresentable {
     let position:TranscriptPosition
     let reduceMotion:Bool
+    let onReachTop:((CGFloat?)->Void)?
     final class Probe:NSView {
         weak var position:TranscriptPosition?
         var reduceMotion=false
+        var onReachTop:((CGFloat?)->Void)?
         var reporting=false
         func report(){guard !reporting,let position,position.away == atBottom else{return};reporting=true;DispatchQueue.main.async{[weak self] in guard let self else{return};reporting=false;guard position.probe===self,scroll != nil else{return};let away = !atBottom;if away != position.away{position.away=away}}}
         func jump(){guard let s=scroll,let doc=s.documentView else{return};following=true;let clip=s.contentView;var p=clip.bounds.origin;p.y=doc.isFlipped ? max(doc.frame.minY,doc.frame.maxY-clip.bounds.height):doc.frame.minY;clip.scroll(to:p);s.reflectScrolledClipView(clip);report()}
         weak var scroll:NSScrollView?
         var observers:[NSObjectProtocol]=[]
         var following=true,queued=false,live=false
+        private var topQueued=false
+        private var lastTopDistance:CGFloat?
         var lastDoc:CGFloat = -1,lastClip:CGFloat = -1
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();if window==nil{detach()}else{attach()}}
-        func detach(){observers.forEach(NotificationCenter.default.removeObserver);observers=[];scroll=nil}
+        func detach(){observers.forEach(NotificationCenter.default.removeObserver);observers=[];scroll=nil;lastTopDistance=nil;topQueued=false}
         func attach(){guard let s=enclosingScrollView,s !== scroll,let doc=s.documentView else{return};detach();scroll=s;following=true;live=false;lastDoc = -1;lastClip = -1
             // Use a real track and thumb, not the transient overlay indicator. Limit
             // the preference to this transcript (not the composer or model menus).
@@ -234,13 +243,43 @@ private struct TranscriptAnchor:NSViewRepresentable {
             let clip=s.contentView;clip.postsBoundsChangedNotifications=true;clip.postsFrameChangedNotifications=true;doc.postsFrameChangedNotifications=true
             func watch(_ name:Notification.Name,_ object:AnyObject,_ action:@escaping(Probe)->Void){observers.append(NotificationCenter.default.addObserver(forName:name,object:object,queue:nil){[weak self] _ in if let self{action(self)}})}
             watch(NSView.boundsDidChangeNotification,clip){$0.changed()};watch(NSView.frameDidChangeNotification,clip){$0.changed()};watch(NSView.frameDidChangeNotification,doc){$0.changed()}
-            watch(NSScrollView.willStartLiveScrollNotification,s){$0.live=true};watch(NSScrollView.didLiveScrollNotification,s){$0.following=$0.atBottom};watch(NSScrollView.didEndLiveScrollNotification,s){$0.live=false;$0.following=$0.atBottom};changed()
+            watch(NSScrollView.willStartLiveScrollNotification,s){$0.live=true};watch(NSScrollView.didLiveScrollNotification,s){$0.following=$0.atBottom};watch(NSScrollView.didEndLiveScrollNotification,s){$0.live=false;$0.following=$0.atBottom;$0.checkTop()};changed()
         }
         var atBottom:Bool{guard let s=scroll,let doc=s.documentView else{return true};let visible=s.contentView.documentVisibleRect;return (doc.isFlipped ? doc.bounds.maxY-visible.maxY : visible.minY-doc.bounds.minY)<=2}
+        private func topDistance(in s:NSScrollView,_ doc:NSView)->CGFloat {
+            let visible=s.contentView.documentVisibleRect
+            return doc.isFlipped ? visible.minY-doc.bounds.minY : doc.bounds.maxY-visible.maxY
+        }
+        func checkTop(fillViewport:Bool=false){
+            guard let s=scroll,let doc=s.documentView,onReachTop != nil,!topQueued,
+                  doc.bounds.height>0,s.contentView.bounds.height>0,atBottom==fillViewport,topDistance(in:s,doc)<=2 else{return}
+            topQueued=true
+            DispatchQueue.main.async{[weak self,weak s] in
+                guard let self,let s,s===scroll,let doc=s.documentView else{return}
+                topQueued=false
+                // A fast reversal (or jumping to the latest message) cancels the request.
+                let distance=topDistance(in:s,doc)
+                if atBottom==fillViewport,distance<=2{onReachTop?(fillViewport ? nil : max(0,distance))}
+            }
+        }
+        func restoreRow(top:CGFloat,gap:CGFloat){
+            guard let s=scroll,let doc=s.documentView else{return}
+            let clip=s.contentView;var bounds=clip.bounds
+            let delta=top-gap-topDistance(in:s,doc)
+            bounds.origin.y += doc.isFlipped ? delta : -delta
+            clip.scroll(to:clip.constrainBoundsRect(bounds).origin);s.reflectScrolledClipView(clip)
+        }
         func changed(){defer{report()};guard let s=scroll,let doc=s.documentView else{return};let h=doc.bounds.height,v=s.contentView.bounds.height
             let viewportResized=lastClip >= 0 && v != lastClip
             let resized=h != lastDoc || v != lastClip;lastDoc=h;lastClip=v
-            if !resized {if live || !queued{following=atBottom};return}
+            let top=topDistance(in:s,doc),previousTop=lastTopDistance
+            lastTopDistance=top
+            if !resized {
+                if live || !queued{following=atBottom}
+                if let previousTop,previousTop>2,top<=2{checkTop()}
+                return
+            }
+            if !live{checkTop(fillViewport:true)}
             guard following,!live else{return}
             // Track the moving input edge during layout, not only after its resize animation.
             if viewportResized && !atBottom { jump() }
@@ -249,8 +288,11 @@ private struct TranscriptAnchor:NSViewRepresentable {
         }
         deinit{detach()}
     }
-    func makeNSView(context:Context)->Probe{let v=Probe();v.identifier=NSUserInterfaceItemIdentifier("pi.transcript.rows");v.position=position;v.reduceMotion=reduceMotion;position.probe=v;return v}
-    func updateNSView(_ v:Probe,context:Context){v.reduceMotion=reduceMotion;if v.scroll==nil{DispatchQueue.main.async{[weak v] in v?.attach()}}}
+    func makeNSView(context:Context)->Probe{let v=Probe();v.identifier=NSUserInterfaceItemIdentifier("pi.transcript.rows");v.position=position;v.reduceMotion=reduceMotion;v.onReachTop=onReachTop;position.probe=v;return v}
+    func updateNSView(_ v:Probe,context:Context){
+        v.reduceMotion=reduceMotion;v.onReachTop=onReachTop
+        if v.scroll==nil{DispatchQueue.main.async{[weak v] in v?.attach()}}else{v.checkTop(fillViewport:true)}
+    }
     static func dismantleNSView(_ v:Probe,coordinator:()){v.detach()}
 }
 
@@ -263,82 +305,75 @@ private extension View {
 // Lay out the newest page eagerly for stable scroll geometry, without paying
 // the cost of constructing every older Markdown/image row on open.
 private struct TranscriptHistory: View {
-    private static let initialCount=32
+    private static let pageSize=32
+    private static let topInset:CGFloat=26
+    private enum ScrollSpace:Hashable {case document}
+    private struct PrependAnchor { let previousFirst:UUID; let newFirst:UUID; let gap:CGFloat }
     let rows:[Msg]
     @ObservedObject var position:TranscriptPosition
     let reduceMotion:Bool
     @ViewState private var oldest:UUID
-    @ViewState private var prependTarget:UUID?
-    @ViewState private var showsFullHistory=false
+    @ViewState private var prependAnchor:PrependAnchor?
 
     init(rows:[Msg],position:TranscriptPosition,reduceMotion:Bool){
         self.rows=rows;self.position=position;self.reduceMotion=reduceMotion
-        _oldest=ViewState(initialValue:rows[max(0,rows.count-Self.initialCount)].id)
+        _oldest=ViewState(initialValue:rows[max(0,rows.count-Self.pageSize)].id)
+    }
+    private func loadEarlier(from start:Int,topDistance:CGFloat?){
+        guard start>0,prependAnchor==nil,oldest==rows[start].id else{return}
+        let first=rows[max(0,start-Self.pageSize)].id
+        if let topDistance {
+            prependAnchor=PrependAnchor(previousFirst:rows[start].id,newFirst:first,gap:Self.topInset-topDistance)
+            position.probe?.following=false
+        } else {
+            // The whole page fits; keep filling at the bottom so there is a scrollable edge.
+            position.probe?.following=true
+        }
+        oldest=first
     }
 
     var body: some View {
         GeometryReader { viewport in history(minHeight: viewport.size.height) }
     }
     private func history(minHeight: CGFloat) -> some View {
-        let start=showsFullHistory ? 0 : (rows.firstIndex(where:{$0.id==oldest}) ?? max(0,rows.count-Self.initialCount))
-        return ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment:.leading,spacing:22) {
-                    if start>0 {
-                        Button {
-                            prependTarget=rows[start].id
-                        } label: {
-                            Group {
-                                if prependTarget != nil {
-                                    HStack(spacing:6) {
-                                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                                        Text("正在加载更早的消息…")
-                                    }
-                                } else {
-                                    Label("显示更早的消息",systemImage:"chevron.up")
+        let start=rows.firstIndex(where:{$0.id==oldest}) ?? max(0,rows.count-Self.pageSize)
+        return ScrollView {
+            VStack(alignment:.leading,spacing:22) {
+                ForEach(rows[start...]) { m in
+                    MessageRow(m:m).equatable().id(m.id)
+                        .background {
+                            if let anchor=prependAnchor,m.id==anchor.previousFirst {
+                                Color.clear.onGeometryChange(for:CGFloat.self,of:{ $0.frame(in:.named(ScrollSpace.document)).minY }){ top in
+                                    restore(anchor,top:top)
                                 }
                             }
-                            .font(Type.ui(11,500)).foregroundStyle(Tone.ice)
-                            .padding(.horizontal,12).frame(height:28)
-                            .background(.white.opacity(0.07),in:Capsule())
                         }
-                        .buttonStyle(.plain)
-                        .disabled(prependTarget != nil)
-                        .accessibilityIdentifier("pi.transcript.load-earlier")
-                        .frame(maxWidth:.infinity)
-                    }
-                    ForEach(rows[start...]) { m in
-                        MessageRow(m:m).equatable().id(m.id)
-                    }
-                }
-                .frame(maxWidth:780,alignment:.leading)
-                .background(TranscriptAnchor(position:position,reduceMotion:reduceMotion))
-                // Empty space belongs above short histories; keep the final row inset from the clip edge.
-                .padding(.horizontal,34).padding(.top,26).padding(.bottom,6)
-                .frame(maxWidth:.infinity,minHeight:minHeight,alignment:.bottom)
-            }
-            .historyInitialAnchor()
-            .onChange(of:rows[start].id) { id in
-                if !showsFullHistory && oldest != id { oldest=id }
-            }
-            .task(id:prependTarget) {
-                guard prependTarget != nil,!showsFullHistory else{return}
-                // Paint the loading indicator before laying out the full history.
-                do { try await Task.sleep(for:.milliseconds(120)) } catch { return }
-                position.probe?.following=false
-                showsFullHistory=true
-            }
-            .onChange(of:showsFullHistory) { expanded in
-                guard expanded,let id=prependTarget else{return}
-                // Keep the previous first row in view once all older rows are in place.
-                DispatchQueue.main.async {
-                    proxy.scrollTo(id,anchor:.top)
-                    prependTarget=nil
                 }
             }
+            .frame(maxWidth:780,alignment:.leading)
+            .background(TranscriptAnchor(position:position,reduceMotion:reduceMotion,onReachTop:start>0 && prependAnchor==nil ? {loadEarlier(from:start,topDistance:$0)} : nil))
+            // Empty space belongs above short histories; keep the final row inset from the clip edge.
+            .padding(.horizontal,34).padding(.top,Self.topInset).padding(.bottom,6)
+            .frame(maxWidth:.infinity,minHeight:minHeight,alignment:.bottom)
+            .coordinateSpace(name:ScrollSpace.document)
+        }
+        .historyInitialAnchor()
+        .onChange(of:rows[start].id) { id in
+            if oldest != id { oldest=id }
+            if let anchor=prependAnchor,anchor.newFirst != id{prependAnchor=nil}
         }
         .transaction { $0.animation=nil }
-        .overlay(alignment:.bottom){if position.away{Button{position.probe?.jump()} label:{Image(systemName:"arrow.down").font(.system(size:12,weight:.semibold)).foregroundStyle(.white).frame(width:28,height:28).background(Tone.depth,in:Circle()).overlay(Circle().strokeBorder(.white.opacity(0.2))).contentShape(Circle())}.buttonStyle(.plain).help("返回底部").accessibilityLabel("返回底部").padding(.bottom,6)}}
+        .overlay(alignment:.bottom){if position.away{Button{prependAnchor=nil;position.probe?.jump()} label:{Image(systemName:"arrow.down").font(.system(size:12,weight:.semibold)).foregroundStyle(.white).frame(width:28,height:28).background(Tone.depth,in:Circle()).overlay(Circle().strokeBorder(.white.opacity(0.2))).contentShape(Circle())}.buttonStyle(.plain).help("返回底部").accessibilityLabel("返回底部").padding(.bottom,6)}}
+    }
+    private func restore(_ anchor:PrependAnchor,top:CGFloat){
+        guard top>Self.topInset else{return}
+        // Use the old first row's new position, not the document's height delta:
+        // streamed content below it may also have grown during the prepend.
+        DispatchQueue.main.async{
+            guard prependAnchor?.newFirst==anchor.newFirst else{return}
+            position.probe?.restoreRow(top:top,gap:anchor.gap)
+            prependAnchor=nil
+        }
     }
 }
 
@@ -400,13 +435,14 @@ struct Conversation: View {
 
 private struct ChatRow: View {
     let chat: Chat
-    let active: Bool
+    let active, generating, unread: Bool
     var body: some View {
         HStack(spacing: 8) {
             FrostSelectionMark(active: active)
             Text(chat.title).font(Type.zh(12.5, active ? 400 : 300)).lineLimit(1)
                 .foregroundStyle(active ? Tone.text : Tone.dim)
             Spacer(minLength: 0)
+            if generating || unread { SidebarSnowflake(pulsing: generating) }
         }
         .padding(.leading, 7).padding(.trailing, 8).frame(height: 29)
         .frostSelectionBackground(active)
@@ -452,7 +488,8 @@ struct Screen: View {
     @ObservedObject var w: Workspace
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(groups: w.projectGroups, selected: $w.selected, onNew: w.new)
+            Sidebar(groups: w.projectGroups, selected: $w.selected, onNew: w.new,
+                    unreadIDs: w.unreadSidebarIDs, generatingIDs: w.generatingSidebarIDs)
             Rule()
             if let c = w.chats.first(where: { $0.id == w.selected }) {
                 if let side=w.chats.first(where:{$0.sideOf==c.id}) {
@@ -467,6 +504,8 @@ struct Screen: View {
         }
         .preferredColorScheme(.dark)
         .frame(minWidth: 860, minHeight: 540)
+        .onAppear { w.setScreenPresented(true) }
+        .onDisappear { w.setScreenPresented(false) }
     }
 }
 
@@ -496,6 +535,8 @@ struct Sidebar: View {
     let groups: [Workspace.ProjectGroup]
     @Binding var selected: UUID?
     let onNew: () -> Void
+    var unreadIDs: Set<UUID> = []
+    var generatingIDs: Set<UUID> = []
     @ViewState private var hovered: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -535,11 +576,13 @@ struct Sidebar: View {
                     ForEach(groups) { group in
                         Label(group.label,systemImage:"folder").font(Type.ui(10.5,500)).foregroundStyle(Tone.dim).lineLimit(1).truncationMode(.middle).frame(maxWidth:.infinity,alignment:.leading).padding(.leading,8).padding(.top,8).help(group.id)
                         ForEach(group.rows) { chat in
+                            let generating = generatingIDs.contains(chat.id), unread = unreadIDs.contains(chat.id)
                             Button { selected = chat.id } label: {
-                                ChatRow(chat: chat, active: selected == chat.id)
+                                ChatRow(chat: chat, active: selected == chat.id, generating: generating, unread: unread)
                                     .background(selected == chat.id ? .clear : (hovered == chat.id ? Color.white.opacity(0.035) : .clear), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(Text(verbatim: chat.title + (generating ? "，正在生成" : unread ? "，有未读回复" : "")))
                             .onHover { inside in hovered = inside ? chat.id : (hovered == chat.id ? nil : hovered) }
                         }
                     }
@@ -765,6 +808,7 @@ private struct OpaqueWindowTitleBar: NSViewRepresentable {
 
 @main struct PiDesktop: App {
     @StateObject var w = Workspace()
+    @StateObject private var windowMemory = WindowMemory()
     init() { Type.load() }
     var body: some Scene {
         Window("Pi 工作台", id: "main") {
@@ -772,11 +816,13 @@ private struct OpaqueWindowTitleBar: NSViewRepresentable {
                 .modifier(LaunchReveal())
                 .background { OpaqueWindowTitleBar().allowsHitTesting(false).accessibilityHidden(true) }
                 .font(Type.ui(13))
-                .onAppear { w.importBackendSessions() }
+                .background { WindowStateProbe(memory:windowMemory).allowsHitTesting(false).accessibilityHidden(true) }
+                .onAppear { windowMemory.checkpoint = { [weak w] in w?.checkpoint() }; w.importBackendSessions() }
                 .onReceive(Timer.publish(every: 15, on: .main, in: .common).autoconnect()) { _ in
                     w.importBackendSessions()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    w.checkpoint()
                     for c in w.channels.values { c.conn?.close() }
                 }
         }

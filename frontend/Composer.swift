@@ -91,7 +91,7 @@ private struct ModelPill:View {
     @ObservedObject var c:Channel
     var body:some View {
         ModelBadge(name:Channel.modelLabel(c.model,c.modelProvider),level:levelLabel(c.thinking))
-            .help("用 /model 切换模型，/thinking 切换思考深度")
+            .help("/model 切换模型 · /scoped-models 设置循环范围 · /thinking 切换思考深度")
             .anchorPreference(key:PillAnchor.self,value:.bounds){$0}
     }
 }
@@ -102,47 +102,132 @@ struct ModelPanel:View {
     @FocusState private var filterFocused:Bool
     @ViewState private var cursor:String?
     @ViewState private var monitor:Any?
+    @ViewState private var previousDraft:DraftText?
     private func selectable(_ m:Channel.ModelOption)->Bool{!c.treePicker || m.branchOpen != nil || m.assistantNode}
+    private var selectionBlocked: Bool {
+        if c.thinkingPicker { return !c.canWriteSession || c.contextChanging }
+        return c.busy || c.changingModel || c.settingLevel || c.scopePending
+    }
     private func resetCursor(){let rows=c.modelOptions.filter(selectable);cursor=rows.first(where:{$0.id==c.pickerCurrent})?.id ?? rows.first?.id}
     private func watchKeys(){
         resetCursor();guard monitor==nil else{return};let window=NSApp.keyWindow
+        if c.scopePicker {
+            previousDraft = window?.firstResponder as? DraftText
+            DispatchQueue.main.async { if c.modelMenu, c.scopePicker { filterFocused = true } }
+        }
         monitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){e in
             guard c.modelMenu,(c.focused || (c.scopePicker && filterFocused)),e.window===window,window?.attachedSheet==nil else{return e};if (window?.firstResponder as? NSTextView)?.hasMarkedText()==true{return e};let mods=e.modifierFlags.intersection([.command,.option,.control,.shift]);if c.scopePicker{
-                if mods == .control,let op=["s":"save","a":"all","x":"clear","p":"provider"][e.charactersIgnoringModifiers?.lowercased() ?? ""]{if !e.isARepeat{c.scopeAction(op,id:cursor)};return nil};if mods == .option,[125,126].contains(e.keyCode){c.scopeAction(e.keyCode==126 ? "up":"down",id:cursor);return nil}
-            };guard mods.isEmpty else{return e}
+                if mods == .control, let key = e.charactersIgnoringModifiers?.lowercased() {
+                    if let op = ["s":"save", "a":"all", "x":"clear", "p":"provider"][key] {
+                        if !e.isARepeat { c.scopeAction(op, id: cursor) }; return nil
+                    }
+                    if key == "c" { if c.scopeFilter.isEmpty { c.modelMenu = false } else { c.scopeFilter = "" }; return nil }
+                }
+                if mods == .option, [125,126].contains(e.keyCode) { c.scopeAction(e.keyCode == 126 ? "up" : "down", id: cursor); return nil }
+            }
+            let asDefault = c.pickerCanSetDefault && mods == .command && [36,76].contains(e.keyCode)
+            guard mods.isEmpty || asDefault else{return e}
             if e.keyCode==53{c.modelMenu=false;return nil}
-            guard [125,126,36,76].contains(e.keyCode) else{return e};let options=c.modelOptions.filter(selectable)
-            guard !options.isEmpty,!c.busy,!c.changingModel,!c.settingLevel else{return nil};let i=options.firstIndex(where:{$0.id==cursor}) ?? options.firstIndex(where:{$0.id==c.pickerCurrent}) ?? 0
-            if e.keyCode==125 || e.keyCode==126{cursor=options[max(0,min(options.count-1,i+(e.keyCode==125 ? 1 : -1)))].id;hovered=nil}else if !e.isARepeat{c.applyPicker(options[i])};return nil
+            let page = c.scopePicker && [116,121].contains(e.keyCode)
+            guard page || [125,126,36,76].contains(e.keyCode) else{return e};let options=c.modelOptions.filter(selectable)
+            guard !options.isEmpty,!selectionBlocked else{return nil};let i=options.firstIndex(where:{$0.id==cursor}) ?? options.firstIndex(where:{$0.id==c.pickerCurrent}) ?? 0
+            if page || e.keyCode==125 || e.keyCode==126 {
+                let delta = e.keyCode == 116 ? -8 : e.keyCode == 121 ? 8 : e.keyCode == 125 ? 1 : -1
+                cursor=options[max(0,min(options.count-1,i+delta))].id;hovered=nil
+            } else if !e.isARepeat { c.applyPicker(options[i],asDefault:asDefault) };return nil
         }
+    }
+    private var scopeSearch: some View {
+        HStack(spacing:6) {
+            Image(systemName:"magnifyingglass").font(.system(size:10)).foregroundStyle(Tone.faint).accessibilityHidden(true)
+            TextField("筛选模型或提供商",text:$c.scopeFilter).textFieldStyle(.plain)
+                .font(Type.ui(11.5)).foregroundStyle(Tone.text).focused($filterFocused)
+        }
+        .padding(.horizontal,8).frame(height:26)
+        .background(Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:7,style:.continuous))
+        .padding(.horizontal,5).padding(.bottom,3)
+    }
+    private func scopeButton(_ label: String, _ op: String, shortcut: String) -> some View {
+        Button { c.scopeAction(op, id: cursor) } label: {
+            Text(label).font(Type.zh(11,400)).foregroundStyle(op == "save" ? Tone.ice : Tone.dim)
+                .padding(.horizontal,6).frame(height:23)
+                .background(Color.white.opacity(0.055),in:RoundedRectangle(cornerRadius:6,style:.continuous))
+        }
+        .buttonStyle(.plain).help(shortcut)
+    }
+    private var scopeFooter: some View {
+        VStack(alignment:.leading,spacing:4) {
+            Divider().overlay(Tone.faint.opacity(0.18)).padding(.vertical,2)
+            HStack(spacing:5) {
+                scopeButton("全选", "all", shortcut:"⌃A：勾选全部匹配项")
+                scopeButton("清空", "clear", shortcut:"⌃X：取消勾选全部匹配项")
+                scopeButton("提供商", "provider", shortcut:"⌃P：切换当前提供商的全部模型")
+                    .disabled(!c.modelOptions.contains(where:{ $0.id == cursor && !$0.provider.isEmpty }))
+                Spacer(minLength:0)
+                scopeButton("保存", "save", shortcut:"⌃S：保存到 Pi 设置")
+            }
+            .disabled(c.scopePending || c.busy || c.scopeSummary.isEmpty)
+            if !c.scopeSummary.isEmpty {
+                Text(c.scopeSummary).font(Type.zh(10,300)).foregroundStyle(Tone.dim)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            Text("↵ 勾选 · ⌥↑↓ 排序 · ⌃S 保存 · Esc 关闭").font(Type.ui(10)).foregroundStyle(Tone.faint)
+        }
+        .padding(.horizontal,5).padding(.bottom,4)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:1){
             HStack(spacing:6){Text(c.scopePicker ? "编辑模型范围":c.thinkingPicker ? "选择思考强度":c.treePicker ? "选择会话分支":"选择模型").font(Type.mono(8.5,500)).tracked(1.7).foregroundStyle(Tone.faint);Spacer(minLength:0)}
                 .padding(.horizontal,9).padding(.top,7).padding(.bottom,6)
-            if c.scopePicker{TextField("筛选模型或提供商",text:$c.scopeFilter).textFieldStyle(.roundedBorder).focused($filterFocused).padding(.horizontal,6).onAppear{filterFocused=true}}
+            if c.scopePicker { scopeSearch }
             if !c.modelMenuStatus.isEmpty{Text(c.modelMenuStatus).font(Type.zh(11,300)).foregroundStyle(Tone.dim).padding(.horizontal,9).padding(.vertical,6)}
+            else if c.scopePicker && c.modelOptions.isEmpty {
+                Text("没有匹配的模型").font(Type.zh(11,300)).foregroundStyle(Tone.dim).padding(.horizontal,9).padding(.vertical,6)
+            }
             if !c.modelOptions.isEmpty{ScrollViewReader{proxy in ScrollView{
                 LazyVStack(spacing:0){ForEach(c.modelOptions){m in
-                    Button{cursor=m.id;c.applyPicker(m)} label:{
+                    Button {
+                        cursor=m.id
+                        let asDefault = c.pickerCanSetDefault && NSApp.currentEvent?.modifierFlags.contains(.command) == true
+                        c.applyPicker(m,asDefault:asDefault)
+                    } label:{
                         HStack(spacing:6){
                             Text(Channel.modelLabel(m.name,m.provider)).font(Type.ui(12.5,400)).lineLimit(1)
                                 .foregroundStyle(c.treePicker ? (m.assistantNode ? Color.white:Tone.dim) : (m.id==c.pickerCurrent ? Tone.text:Tone.dim))
+                                .strikethrough(c.scopePicker && m.provider.isEmpty)
                             Spacer(minLength:0)
+                            if m.id == c.pickerDefault { Text("默认").font(Type.zh(10,400)).foregroundStyle(Tone.faint).fixedSize() }
                             if (c.scopePicker ? c.scopeEnabled.contains(m.id):m.id==c.pickerCurrent){Image(systemName:"checkmark").font(.system(size:9,weight:.bold)).foregroundStyle(Tone.ice)}
                         }
                         .padding(.horizontal,9).frame(height:29).contentShape(Rectangle())
                         .background((hovered==m.id || cursor==m.id) ? LinearGradient(colors:[Tone.ice.opacity(0.12),Tone.ice.opacity(0.02)],startPoint:.leading,endPoint:.trailing) : LinearGradient(colors:[.clear,.clear],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:7,style:.continuous))
-                    }.buttonStyle(.plain).disabled(c.changingModel || c.settingLevel || c.scopePending || c.busy || !selectable(m)).help(m.id)
+                    }.buttonStyle(.plain).disabled(selectionBlocked || !selectable(m)).help(m.id)
                         .onHover{inside in if inside{hovered=m.id}else if hovered==m.id{hovered=nil}}.id(m.id)
                 }}
-            }.frame(height:CGFloat(min(10,c.modelOptions.count))*29).onAppear{proxy.scrollTo(c.pickerCurrent)}.onChange(of:cursor){id in if let id{proxy.scrollTo(id)}}}}
-            if c.scopePicker{HStack{Button("全选"){c.scopeAction("all")};Button("清空"){c.scopeAction("clear")};Button("提供商"){c.scopeAction("provider",id:cursor)};Spacer();Button("保存设置"){c.scopeAction("save")}}.controlSize(.small).disabled(c.scopePending).padding(4);Text("Enter 勾选 · ⌥↑↓ 排序 · ⌃S 保存 · Esc 关闭").font(Type.ui(10)).foregroundStyle(Tone.dim).padding(.horizontal,5)}
+            }.frame(height:CGFloat(min(c.scopePicker ? 8 : 10,c.modelOptions.count))*29).onAppear{proxy.scrollTo(cursor ?? c.pickerCurrent)}.onChange(of:cursor){id in if let id{proxy.scrollTo(id)}}}}
+            if c.scopePicker { scopeFooter }
+            else if c.pickerCanSetDefault && !c.modelOptions.isEmpty {
+                Text("⌘ 点击或 ⌘Enter 设为桌面默认").font(Type.ui(10)).foregroundStyle(Tone.faint)
+                    .padding(.horizontal,9).padding(.vertical,5)
+            }
         }
-        .padding(5).frame(width:c.treePicker ? 356:c.scopePicker ? 308:262)
+        .padding(5).frame(width:c.treePicker ? 356:262)
         .frostPanel(radius:20,highlight:c.thinkingPicker || c.treePicker)
         .preferredColorScheme(.dark)
-        .fixedSize().onAppear{watchKeys()}.onChange(of:c.modelOptions.map(\.id)){ids in if (!c.treePicker && !c.scopePicker) || !ids.contains(cursor ?? ""){resetCursor()}}.onDisappear{if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}}
+        .fixedSize().onAppear{watchKeys()}
+        .onChange(of:c.modelOptions.map(\.id)){ids in if (!c.treePicker && !c.scopePicker) || !ids.contains(cursor ?? ""){resetCursor()}}
+        .onChange(of:c.scopeFilter){_ in if c.scopePicker { cursor = c.modelOptions.first?.id; hovered = nil }}
+        .onDisappear{
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            if c.scopePicker, !c.modelMenu, let draft = previousDraft {
+                DispatchQueue.main.async { [weak draft] in
+                    if let draft, let window = draft.window, window.isKeyWindow, window.attachedSheet == nil, !c.modelMenu {
+                        window.makeFirstResponder(draft)
+                    }
+                }
+            }
+            previousDraft = nil
+        }
     }
 }
 
@@ -212,7 +297,9 @@ struct Composer:View {
             case 126: index=max(0,index-1);choseSuggestion=true;return true
             case 53: hidden=true;return true
             case 48: fill("/"+list[min(index,list.count-1)].name+" ");return true
-            case 36 where choseSuggestion: fill("/"+list[min(index,list.count-1)].name)
+            case 36 where choseSuggestion || draft != "/":
+                let candidate = "/" + list[min(index,list.count-1)].name
+                if draft != candidate { fill(candidate); return true } // Complete first; never execute a partial command.
             default: break
             }
         }
@@ -241,7 +328,8 @@ struct Composer:View {
         .background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:7,style:.continuous))
     }
     private var tools: some View {
-        HStack(spacing:10){
+        let stopping = c.busy && !c.compacting
+        return HStack(spacing:10){
             Button{browser = .files} label:{
                 Image(systemName:"plus").font(.system(size:12,weight:.medium)).foregroundStyle(Tone.dim)
                     .frame(width:24,height:24).contentShape(Rectangle())
@@ -256,14 +344,15 @@ struct Composer:View {
                 .accessibilityLabel("上下文 \(c.contextLabel)")
             if !c.busy && !c.ready && !c.pendingFolder { Text("连接中…").font(Type.mono(9.5)).foregroundStyle(Tone.faint) }
             Spacer(minLength:8)
-            Button{if c.busy{c.rpc("abort")}else{c.send()}} label:{
-                Image(systemName:c.busy ? "stop.fill":"arrow.up").font(.system(size:12,weight:.semibold))
-                    .foregroundStyle(canSend || c.busy ? Color.black.opacity(0.82) : Color.white.opacity(0.72))
+            Button{if stopping{c.rpc("abort")}else{c.send()}} label:{
+                Image(systemName:stopping ? "stop.fill":"arrow.up").font(.system(size:12,weight:.semibold))
+                    .foregroundStyle(canSend || stopping ? Color.black.opacity(0.82) : Color.white.opacity(0.72))
                     .frame(width:28,height:28)
-                    .background{ Circle().fill(Color.white).opacity(canSend || c.busy ? 0.96 : 0.26) }
-                    .overlay(Circle().strokeBorder(.white.opacity(canSend || c.busy ? 0.20 : 0.12),lineWidth:0.5))
+                    .background{ Circle().fill(Color.white).opacity(canSend || stopping ? 0.96 : 0.26) }
+                    .overlay(Circle().strokeBorder(.white.opacity(canSend || stopping ? 0.20 : 0.12),lineWidth:0.5))
             }
-            .buttonStyle(.plain).disabled(!c.busy && ((!c.ready && !c.pendingFolder) || !canSend)).help(c.busy ? "停止":"发送")
+            .buttonStyle(.plain).disabled(!stopping && ((!c.ready && !c.pendingFolder) || !canSend))
+            .help(stopping ? "停止" : c.compacting ? "加入结束引导" : "发送")
         }
     }
     private var queuedGuides: some View {
@@ -277,7 +366,7 @@ struct Composer:View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help("Esc 撤销最新一条尚未发送的引导，不中断当前回复")
+        .help("Esc 将最新一条待发引导的文字撤回输入框末尾，不中断当前回复")
     }
 
     var body:some View{VStack(spacing:0){
@@ -348,7 +437,7 @@ struct Composer:View {
         .overlay(alignment:.top){SnowCap().frame(height:5).padding(.horizontal,30).offset(y:-2.5)}
         .overlay(alignment:.topLeading){Sheen(duration:12).frame(height:1).opacity(0.30).padding(.horizontal,40).offset(y:0.5).mask(LinearGradient(colors:[.clear,.white,.clear],startPoint:.leading,endPoint:.trailing))}
         .shadow(color:.black.opacity(0.35),radius:18,y:10)
-        Text([c.quota,c.tokenSpeed,c.firstTextLatency].filter{!$0.isEmpty}.joined(separator:"   ·   ")).font(Type.mono(9.5)).foregroundStyle(Tone.faint.opacity(0.9)).padding(.top,7)
+        Text([c.quota,c.speedStatus,c.firstTextLatency].filter{!$0.isEmpty}.joined(separator:"   ·   ")).font(Type.mono(9.5)).foregroundStyle(Tone.faint.opacity(0.9)).padding(.top,7)
     }
     .sheet(item: $browser) { mode in
         DirectorySheet(initial: c.chat.folder, mode: mode == .files ? .files : .directory, cancel: { browser = nil }) { urls in

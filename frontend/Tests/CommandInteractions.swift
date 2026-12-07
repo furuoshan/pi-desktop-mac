@@ -8,6 +8,25 @@ let w=Workspace(), parent=Chat(folder:store.path,title:"Test",awaitingFirstSend:
 let attachment=store.appendingPathComponent("sample \"draft\".txt")
 try "file contents must not be in the RPC prompt".write(to:attachment,atomically:true,encoding:.utf8)
 let local=Channel(parent)
+let toolDisplay=Channel(parent)
+toolDisplay.handle(["type":"tool_execution_start","toolName":"bash","args":["command":"pwd"]])
+assert(toolDisplay.messages.isEmpty)
+toolDisplay.handle(["type":"message_end","message":["role":"toolResult","toolName":"bash","content":"/project"]])
+assert(toolDisplay.messages.map(\.text)==["/project"])
+func statusEvent(_ key: String, _ value: String? = nil) -> Obj {
+    var event: Obj = ["type":"extension_ui_request", "method":"setStatus", "statusKey":key]
+    if let value { event["statusText"] = value }
+    return event
+}
+assert(local.speedStatus.isEmpty)
+local.handle(statusEvent("fast-mode", "(fast)"))
+assert(local.speedStatus == "速度 · — tok/s (fast)" && Channel(parent).speedStatus.isEmpty)
+local.handle(statusEvent("token-speed", "速度 · 120 tok/s"))
+assert(local.speedStatus == "速度 · 120 tok/s (fast)")
+local.handle(statusEvent("fast-mode", "(ultrafast)"))
+assert(local.speedStatus == "速度 · 120 tok/s (ultrafast)")
+local.handle(statusEvent("fast-mode"))
+assert(local.speedStatus == "速度 · 120 tok/s")
 local.attachFiles([attachment,attachment,store,store])
 assert(local.attachedFiles.count==2 && !local.attachedFiles[0].hasDirectoryPath && local.attachedFiles[1].hasDirectoryPath)
 let prompt=Channel.promptWithFiles("Read the file",files:local.attachedFiles)
@@ -48,9 +67,160 @@ let file=store.appendingPathComponent(parent.id.uuidString+".jsonl")
 try Workspace.writeClone(parent,[entry("00000001",NSNull(),"user","question"),entry("00000002","00000001","assistant","branch A"),entry("00000003","00000001","assistant","branch B")],"00000003",to:file)
 func start(_ c:Chat)->Channel{let ch=w.channel(c);ch.start();waitFor("start"){ch.ready && ch.canWriteSession};return ch}
 func send(_ ch:Channel,_ cmd:String){ch.draft=cmd;ch.send()}
+let terminalDraft=w.channel(Chat(folder:store.appendingPathComponent("absent-terminal-folder").path,awaitingFirstSend:true))
+assert(terminalDraft.commands.contains{$0.name=="terminal"} && terminalDraft.slashCommand(in:"/term")==nil)
+send(terminalDraft,"/terminal other-folder")
+assert(terminalDraft.messages.last?.text=="用法：/terminal")
+send(terminalDraft,"/terminal")
+waitFor("terminal uses the channel directory without starting Pi"){terminalDraft.messages.last?.text.hasPrefix("无法打开系统终端：")==true}
+assert(terminalDraft.conn==nil && terminalDraft.chat.isBlankDraft && terminalDraft.draft.isEmpty && terminalDraft.messages.allSatisfy{$0.role != "你"})
 func tree(_ ch:Channel,_ id:String){send(ch,"/tree");waitFor("tree"){ch.modelMenu};if let header=ch.modelOptions.first(where:{$0.modelID==id && $0.branchOpen==false}){ch.applyPicker(header)};guard let row=ch.modelOptions.first(where:{$0.id==id}) else{fatalError("missing \(id): \(ch.modelOptions.map(\.id))")};ch.applyPicker(row);waitFor("navigate"){!ch.contextChanging && !ch.modelMenu}}
 func copy(_ ch:Channel,_ cmd:String)->Channel{let n=w.chats.count;send(ch,cmd);waitFor("copy"){w.chats.count==n+1};return start(w.chats[0])}
 func texts(_ ch:Channel)->[String]{ch.messages.filter{$0.role=="Pi"}.map(\.text)}
+// Take real RPC snapshots during the very first (deliberately paused) assistant reply.
+func checkStreamingCopies() {
+    let liveChat=Chat(folder:store.path,title:"Streaming",awaitingFirstSend:true,draftModel:"fixture-copy/gated",draftThinking:"off")
+    w.setScreenPresented(true);w.chats.insert(liveChat,at:0);w.selected=liveChat.id
+    let live=start(liveChat)
+    waitFor("local test model selected"){live.currentModelID=="fixture-copy/gated"}
+    assert(w.generatingSidebarIDs.isEmpty)
+    var named=false;live.rpc("set_session_name",["name":"Streaming"]){_ in named=true};waitFor("name before first prompt"){named}
+    send(live,"stream-copy question");waitFor("first partial delta"){live.busy && texts(live)==["partial"]}
+    assert(w.generatingSidebarIDs==[liveChat.id])
+    func chooseThinking(_ level:String) {
+        send(live,"/thinking")
+        waitFor("thinking choices available mid-stream"){live.modelMenu && live.thinkingPicker && live.modelOptions.contains{$0.id==level}}
+        live.applyPicker(live.modelOptions.first{$0.id==level}!)
+        assert(!live.modelMenu)
+    }
+    chooseThinking("low");assert(live.pendingThinkingLevel=="low" && live.thinking=="off")
+    chooseThinking("off");assert(live.pendingThinkingLevel==nil && live.thinking=="off")
+    chooseThinking("medium");chooseThinking("high")
+    assert(live.pendingThinkingLevel=="high" && !live.settingLevel && live.thinking=="off")
+    var actualThinking: String?
+    live.rpc("get_state", done:{actualThinking=$0["thinkingLevel"] as? String})
+    waitFor("read Pi's thinking level during the gated stream"){actualThinking != nil}
+    assert(actualThinking=="off" && live.busy)
+    live.draft="pending guide";live.send(followUp:true);waitFor("guide waiting"){!live.queuedGuides.isEmpty}
+    for cmd in ["/tree","/del"] {send(live,cmd);assert(live.draft==cmd && !live.modelMenu)}
+    let side=copy(live,"/side"), clone=copy(live,"/clone")
+    assert(side.chat.sideOf==liveChat.id && clone.chat.sideOf==nil && w.selected==clone.chat.id)
+    for snapshot in [side,clone] {
+        assert(snapshot.messages.filter{$0.role=="你"}.map(\.text)==["stream-copy question"] && texts(snapshot).isEmpty && snapshot.queuedGuides.isEmpty)
+    }
+    assert(live.busy && texts(live)==["partial"] && live.queuedGuides==["结束引导：pending guide"] && w.unreadSidebarIDs.isEmpty)
+    assert(w.generatingSidebarIDs==[liveChat.id]) // Selection has moved to the clone.
+    live.draft="already typing"
+    assert(live.cancelLatestGuide());waitFor("guide returns to the source editor"){live.queuedGuides.isEmpty && live.draft=="already typing\npending guide"}
+    assert(live.busy && texts(live)==["partial"])
+    live.rpc("prompt",["message":"/fixture-release-copy"])
+    waitFor("source finishes independently and applies the last selected thinking level"){
+        !live.busy && texts(live)==["partial complete"] && live.thinking=="high" && !live.settingLevel
+    }
+    actualThinking=nil
+    live.rpc("get_state", done:{actualThinking=$0["thinkingLevel"] as? String})
+    waitFor("read Pi's thinking level after the run"){actualThinking != nil}
+    assert(actualThinking=="high" && live.pendingThinkingLevel==nil && side.thinking=="off" && clone.thinking=="off")
+    print("PASS: thinking picker during a gated stream, replace and cancel pending choice, apply only once the run settles")
+    assert(texts(side).isEmpty && texts(clone).isEmpty)
+    assert(w.generatingSidebarIDs.isEmpty && w.unreadSidebarIDs == [liveChat.id])
+    func savedUnread() -> [UUID] { (try! JSONDecoder().decode([Chat].self,from:Data(contentsOf:w.index))).filter{$0.unreadReply == true}.map(\.id) }
+    assert(savedUnread()==[liveChat.id]);w.selected=liveChat.id;assert(w.unreadSidebarIDs.isEmpty && savedUnread().isEmpty)
+    func finishSide(_ reason:String) {
+        side.handle(["type":"agent_start"])
+        assert(w.generatingSidebarIDs==[liveChat.id]) // Side panes share the main row, even before the first delta.
+        side.handle(["type":"message_start","message":["role":"assistant"]]);side.handle(["type":"message_end","message":["role":"assistant","content":"测试输出","stopReason":reason]])
+        side.handle(["type":"agent_settled"])
+        assert(w.generatingSidebarIDs.isEmpty)
+    }
+    finishSide("stop");assert(w.unreadSidebarIDs.isEmpty) // Both panes are open.
+    w.selected=clone.chat.id
+    for reason in ["toolUse","aborted","error"] {finishSide(reason);assert(w.unreadSidebarIDs.isEmpty)}
+    finishSide("stop");assert(w.unreadSidebarIDs==[liveChat.id] && savedUnread()==[side.chat.id])
+    w.selected=liveChat.id;assert(w.unreadSidebarIDs.isEmpty && savedUnread().isEmpty)
+    print("PASS: sidebar generation follows background runs and side panes; stops on settle and preserves unread behavior")
+    for ch in [live,side,clone]{ch.conn?.close();w.channels.removeValue(forKey:ch.chat.id);w.chats.removeAll{$0.id==ch.chat.id}}
+    w.selected=parent.id
+    print("PASS: /side and /clone while streaming snapshot the active user leaf, without partial text, queue transfer or source interruption")
+}
+checkStreamingCopies()
+// Open scope from a blank draft, then return to the ordinary model picker.
+let scopeDraft=Channel(Chat(folder:store.path,title:"New draft",awaitingFirstSend:true))
+assert(scopeDraft.conn == nil && scopeDraft.slashCommand(in:"/scoped-models")?.name == "scoped-models")
+send(scopeDraft,"/scoped-models __no_matching_models__")
+waitFor("scoped model editor opens from a blank draft") { scopeDraft.modelMenu && scopeDraft.scopePicker && !scopeDraft.scopeSummary.isEmpty }
+assert(scopeDraft.modelOptions.isEmpty && scopeDraft.messages.isEmpty && scopeDraft.chat.isBlankDraft)
+scopeDraft.scopeFilter=""
+if let first=scopeDraft.modelOptions.first(where:{!$0.provider.isEmpty}) {
+    let wasEnabled=scopeDraft.scopeEnabled.contains(first.id)
+    scopeDraft.applyPicker(first)
+    waitFor("toggle model for the current session") { !scopeDraft.scopePending && scopeDraft.scopeEnabled.contains(first.id) != wasEnabled }
+    assert(scopeDraft.modelMenu && scopeDraft.scopeSummary.contains("未保存"))
+}
+scopeDraft.modelMenu=false
+send(scopeDraft,"/model")
+waitFor("normal model picker remains available") { scopeDraft.modelMenu && !scopeDraft.scopePicker && scopeDraft.modelMenuStatus != "正在读取模型…" }
+assert(!scopeDraft.modelMenuStatus.contains("失败") && !scopeDraft.modelMenuStatus.contains("未能"))
+scopeDraft.conn?.close()
+func checkDesktopDefaults() {
+    let defaults = UserDefaults(suiteName: "test-" + store.lastPathComponent)!
+    defer { for key in ["PiDesktop.defaultModel", "PiDesktop.defaultModelThinking"] { defaults.removeObject(forKey: key) } }
+    func blank() -> Chat { Chat(folder:store.path,awaitingFirstSend:true) }
+    let gated="fixture-copy/gated", maximal="fixture-copy/maximal"
+    let untouched=blank().initialModel
+    let ch=start(Chat(folder:store.path,awaitingFirstSend:true,draftModel:gated,draftThinking:"off"))
+    // Ignore any user model scope so the fixture rows are visible through get_available_models.
+    ch.handle(statusEvent("pi-desktop:model-scope", "[]"))
+    defer { ch.conn?.close() }
+    func pickModel(_ id:String, _ asDefault:Bool = false) {
+        send(ch,"/model fixture-copy/")
+        waitFor("model in picker") { ch.modelMenu && ch.modelOptions.contains{$0.id==id} }
+        ch.applyPicker(ch.modelOptions.first{$0.id==id}!,asDefault:asDefault)
+        waitFor("model choice completed") { !ch.modelMenu && !ch.changingModel && ch.currentModelID==id }
+    }
+    func pickThinking(_ level:String, _ asDefault:Bool = false) {
+        send(ch,"/thinking")
+        waitFor("level in picker") { ch.thinkingPicker && ch.modelMenu && ch.modelOptions.contains{$0.id==level} }
+        ch.applyPicker(ch.modelOptions.first{$0.id==level}!,asDefault:asDefault)
+        waitFor("thinking choice settled") { !ch.modelMenu && !ch.settingLevel && (ch.busy || ch.thinking==level) }
+    }
+    // Fresh installations let Pi choose the model until a desktop model is saved.
+    assert(untouched.isEmpty)
+    let automatic = start(blank())
+    waitFor("Pi chose the first authenticated fixture model") { automatic.currentModelID == gated }
+    pickThinking("low",true)
+    let reopenedAutomatic = start(blank())
+    waitFor("saved level applies to Pi's automatically selected model") { reopenedAutomatic.currentModelID == gated && reopenedAutomatic.thinking == "low" }
+    defaults.removeObject(forKey:"PiDesktop.defaultModelThinking")
+    automatic.conn?.close(); reopenedAutomatic.conn?.close()
+    pickModel(maximal)
+    assert(ch.thinking=="max" && blank().initialModel==untouched)
+    pickModel(maximal,true) // The already active row can be saved, without changing the session.
+    assert(blank().initialModel==maximal && blank().initialThinking=="max")
+    pickThinking("low")
+    assert(blank().initialThinking=="max")
+    pickThinking("low",true)
+    assert(blank().initialThinking=="low" && ch.pickerDefault=="low")
+    ch.handle(["type":"agent_start"])
+    pickThinking("medium",true)
+    assert(ch.thinking=="low" && ch.pendingThinkingLevel=="medium" && blank().initialThinking=="low")
+    ch.handle(["type":"agent_settled"])
+    waitFor("Cmd choice saved only after settle") { ch.thinking=="medium" && !ch.settingLevel && blank().initialThinking=="medium" }
+    let fresh=start(blank())
+    assert(fresh.currentModelID==maximal && fresh.thinking=="medium")
+    fresh.conn?.close()
+    pickModel(gated)
+    assert(ch.thinking=="high" && blank().initialThinking=="medium")
+    pickModel(maximal)
+    assert(ch.thinking=="max" && blank().initialThinking=="medium") // A session switch does not recall the saved level.
+    pickModel(gated,true)
+    assert(ch.thinking=="high" && blank().initialModel==gated && blank().initialThinking=="max")
+    let freshGated=start(blank())
+    assert(freshGated.currentModelID==gated && freshGated.thinking=="high")
+    freshGated.conn?.close()
+    print("PASS: desktop default model and one model-specific thinking preference; ordinary switches use each model's maximum")
+}
+checkDesktopDefaults()
 // Check live /compact, a null stats refresh, reopening the saved projection and leaving that branch.
 let meterChat=Chat(folder:store.path,title:"Meter",awaitingFirstSend:false)
 let meterFile=store.appendingPathComponent(meterChat.id.uuidString+".jsonl")
@@ -59,10 +229,35 @@ let fixture=[entry("u1",NSNull(),"user",large),entry("a1","u1","assistant","firs
 try Workspace.writeClone(meterChat,fixture,"u3",to:meterFile)
 let meter=Channel(meterChat);meter.start();waitFor("initial context"){meter.ready && meter.canWriteSession && !meter.contextLabel.contains("—")}
 let original=meter.contextLabel
-send(meter,"/compact");meter.refreshContextUsage();assert(meter.compacting && meter.contextLabel==original)
-waitFor("real compaction completes without a model call"){if meter.compacting { precondition(meter.contextLabel==original) };return meter.messages.contains{$0.text=="压缩完毕"} && meter.contextLabel.hasPrefix("≈")}
-let after=meter.contextLabel;meter.handle(["type":"agent_settled"])
-send(meter,"/session");waitFor("session stats agree with composer"){meter.messages.last?.text.contains("上下文 "+after)==true}
+send(meter,"/compact fixture gated");meter.refreshContextUsage();assert(meter.compacting && meter.contextLabel==original)
+waitFor("Pi is inside real compaction"){meter.messages.contains{$0.text=="fixture compaction started"}}
+let beforeQueue=try Data(contentsOf:meterFile), beforeRows=meter.messages.map(\.id), beforeScroll=meter.transcriptBottomRequest
+send(meter,"/session")
+meter.draft="/fixture-guide second";meter.send(followUp:true)
+send(meter,"/fixture-guide cancelled")
+assert(meter.queuedGuides==["结束引导：/session","结束引导：/fixture-guide second","结束引导：/fixture-guide cancelled"] && meter.draft.isEmpty)
+meter.draft="untouched draft"
+assert(meter.cancelLatestGuide() && meter.draft=="untouched draft\n/fixture-guide cancelled")
+RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+let stillCompacting=try Data(contentsOf:meterFile)
+assert(meter.compacting && meter.contextLabel==original && meter.messages.map(\.id)==beforeRows && beforeQueue==stillCompacting)
+try Data().write(to:store.appendingPathComponent("release-compaction"))
+waitFor("real compaction and queued commands complete in order"){
+    !meter.compacting && meter.queuedGuides.isEmpty && meter.contextLabel.hasPrefix("≈") && meter.messages.last?.text=="fixture command: second"
+}
+let after=meter.contextLabel
+let completed=meter.messages.firstIndex{$0.text=="压缩完毕"}!, stats=meter.messages.firstIndex{$0.text.contains("上下文 "+after)}!
+assert(completed<stats && stats<meter.messages.count-1 && !meter.messages.contains{$0.role=="你" && $0.text.hasPrefix("/") || $0.text=="fixture command: cancelled"})
+assert(meter.draft=="untouched draft\n/fixture-guide cancelled" && meter.transcriptBottomRequest==beforeScroll)
+// Model the RPC ordering of automatic compaction, where the original run is still active after compaction_end.
+meter.handle(["type":"agent_start"]);meter.handle(["type":"compaction_start","reason":"overflow"])
+send(meter,"/fixture-guide after settled")
+meter.handle(["type":"compaction_end","reason":"overflow","willRetry":true])
+RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+assert(meter.queuedGuides==["结束引导：/fixture-guide after settled"] && meter.messages.last?.text=="fixture command: second")
+meter.handle(["type":"agent_settled"])
+waitFor("auto-compaction command waits for the original run to settle"){meter.messages.last?.text=="fixture command: after settled" && !meter.busy && meter.queuedGuides.isEmpty}
+print("PASS: compaction defers commands in order without writing history; Esc, draft, context meter and scroll are preserved")
 let reader=Channel(meterChat);reader.start();waitFor("reopened post-compaction estimate"){reader.ready && reader.contextLabel==after};reader.conn?.close()
 tree(meter,"a1");waitFor("old branch has its own reading"){!meter.contextLabel.contains("—") && !meter.contextLabel.hasPrefix("≈")};meter.conn?.close()
 assert(Channel.formatContextUsage(["tokens":6144,"contextWindow":128000],estimate:512)==Channel.formatContextUsage(["tokens":6144,"contextWindow":128000]))
@@ -74,8 +269,41 @@ for prompt in ["/", "/comp", "/compact后还剩多少上下文？", "/del.txt", 
 left.attachFiles([attachment]);send(left,"/test/path please inspect")
 waitFor("unknown slash with file"){!left.busy && left.messages.last?.text == "fixture prompt: "+Channel.promptWithFiles("/test/path please inspect",files:[attachment])}
 assert(left.attachedFiles.isEmpty && left.slashCommand(in:"/compact\n要点")?.argument == "要点")
+// Receive the exact payload from Channel.send, then let Pi expand it in its idle
+// follow-up queue. Clearing the queue returns the real expanded prompt without a model call.
+func review(_ ch: Channel, _ text: String, files: [URL], expected: String) {
+    let prefix = "fixture prompt: "
+    ch.attachFiles(files)
+    let paths = ch.attachedFiles.map(\.path)
+    let count = ch.messages.count
+    send(ch, text)
+    waitFor("review reaches RPC") { !ch.busy && ch.messages.count > count && ch.messages.last?.text.hasPrefix(prefix) == true }
+    assert(ch.draft.isEmpty && ch.attachedFiles.isEmpty)
+    let payload = String(ch.messages.last!.text.dropFirst(prefix.count))
+    var expanded: String?
+    ch.rpc("follow_up", ["message": "fixture expand:\n" + payload]) { _ in
+        ch.rpc("clear_queue") { expanded = ($0["followUp"] as? [String])?.first }
+    }
+    waitFor("Pi expanded review in the queue") { expanded != nil && ch.queuedGuides.isEmpty }
+    let row = Channel.render(["role": "user", "content": expanded!])
+    assert(row?.text.contains("Research Problem") == true && row?.text.hasSuffix(expected) == true)
+    assert(row?.attachmentPaths == paths && row?.text.contains("file contents must not be in the RPC prompt") == false)
+}
+let reviewDraft = Channel(Chat(folder:store.path,title:"Review draft",awaitingFirstSend:true))
+assert(reviewDraft.conn == nil && reviewDraft.commands.isEmpty)
+review(reviewDraft, "/review", files: [attachment], expected: "使用本条消息中的附件。")
+reviewDraft.conn?.close()
+let paper = store.appendingPathComponent("论文 2.pdf")
+try Data().write(to:paper)
+let focus = "重点讲解\"方法\"\n再对比实验"
+review(left, "/review\n" + focus, files: [attachment, paper], expected: focus)
+review(left, "/review \"A paper\"", files: [], expected: "A paper")
+left.attachFiles([attachment]);send(left,"/help")
+assert(left.draft == "/help" && left.attachedFiles.count == 1 && left.messages.last?.text == "请将附件作为普通消息发送")
+left.attachedFiles=[]
 send(left,"/help");assert(left.messages.last?.title == "命令")
 assert(left.queuedGuides.isEmpty)
+left.handle(["type":"agent_settled"]) // Reset bridge tracking before testing the native fallback.
 left.handle(["type":"queue_update","steering":["先核对数据"],"followUp":["最后列出结论"]])
 assert(left.queuedGuides == ["中途引导：先核对数据", "结束引导：最后列出结论"])
 left.handle(["type":"queue_update","steering":[String](),"followUp":["最后列出结论"]])
@@ -84,14 +312,25 @@ left.handle(["type":"agent_settled"])
 assert(left.queuedGuides.isEmpty)
 // Native queues can be populated by steer/follow_up while idle; no provider call is needed.
 func queue(_ ch:Channel,_ kind:String,_ text:String){var done=false;ch.rpc(kind,["message":text]){_ in done=true};waitFor("queue accepted"){done}}
-left.draft="不要改动的草稿";assert(!left.cancelLatestGuide())
+left.draft="已有草稿\n";assert(!left.cancelLatestGuide())
 queue(left,"follow_up","same");queue(left,"steer","other");queue(left,"steer","same");queue(left,"follow_up","same")
 waitFor("chronological guide rows"){left.queuedGuides == ["结束引导：same","中途引导：other","中途引导：same","结束引导：same"]}
-assert(left.cancelLatestGuide());assert(left.cancelLatestGuide());waitFor("two separate cancellations"){left.queuedGuides == ["结束引导：same","中途引导：other"]}
-assert(left.cancelLatestGuide());waitFor("cancel latest across lanes"){left.queuedGuides == ["结束引导：same"]}
+assert(left.cancelLatestGuide());assert(left.cancelLatestGuide());waitFor("two separate cancellations append each payload once"){
+    left.queuedGuides == ["结束引导：same","中途引导：other"] && left.draft=="已有草稿\nsame\nsame"
+}
+assert(left.cancelLatestGuide());waitFor("cancel latest across lanes"){left.queuedGuides == ["结束引导：same"] && left.draft=="已有草稿\nsame\nsame\nother"}
 var remaining:Obj?;left.rpc("clear_queue"){remaining=$0};waitFor("backend kept only the first duplicate"){remaining != nil && left.queuedGuides.isEmpty}
 assert(remaining?["steering"] as? [String] == [] && remaining?["followUp"] as? [String] == ["same"])
-assert(left.draft=="不要改动的草稿" && !left.cancelLatestGuide());left.draft=""
+assert(left.draft=="已有草稿\nsame\nsame\nother" && !left.cancelLatestGuide());left.draft=""
+let originalGuide="fixture expand:\n原始输入"
+queue(left,"steer",Channel.promptWithFiles(originalGuide,files:[attachment]))
+waitFor("backend shows transformed guide"){left.queuedGuides==["中途引导：原始输入"]}
+assert(left.cancelLatestGuide())
+waitFor("restore original editable text rather than expanded payload or attachment footer"){
+    left.queuedGuides.isEmpty && left.draft==originalGuide
+}
+left.draft=""
+print("PASS: Esc returns only actually cancelled guides to the end of the draft, preserving original text and the active run")
 let realReloadAction = left.reloadAction
 var reloadCalls = 0
 left.reloadAction = { reloadCalls += 1 }
